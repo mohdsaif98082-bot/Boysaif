@@ -1,0 +1,11 @@
+# Vercel par sirf frontend jayega. Backend AoiNetwork par chalta hai,
+# isliye ye sab Vercel build se bahar rakho (warna FastAPI detect hota hai).
+backend/
+requirements.txt
+Dockerfile
+Procfile
+app.json
+generate_session.py
+list_channels.py
+.env.example
+data/
