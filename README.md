@@ -25,6 +25,26 @@ Frontend website (Vercel)
 - Chaaho to sirf backend deploy karke bhi poori site chal jayegi
   (backend frontend bhi serve karta hai).
 
+## Pura Vercel par (try karne ke liye)
+
+Code ab Vercel serverless ke hisaab se bhi taiyaar hai (`pyproject.toml`
+me entrypoint, `vercel.json` me 300s duration). Vercel par chalane ke liye:
+
+1. Vercel project → **Settings → Environment Variables** me ye chaar
+   values khud add karo: `API_ID`, `API_HASH`, `SESSION_STRING`,
+   `CHANNEL_ID` (chaaho to `SITE_NAME` bhi). **Repo me kabhi mat dalo.**
+2. **Redeploy** karo. Pehli baar site khulne par channel scan hoga,
+   thoda time lag sakta hai.
+3. `/setup` page Vercel par sirf temporary test ke liye hai — server
+   restart par values ud jayengi, permanent ke liye env vars hi use karo.
+
+Vercel ki limits samajh lo: har response 4.5 MB tak ka hota hai, isliye
+video 4 MB ke tukdo me stream hoti hai (player apne-aap agla tukda
+mangta hai, seek bhi chalega, lekin badi video me ruk-ruk kar chal
+sakti hai). Nayi videos page khulne/refresh par dikhengi (background
+sync Vercel par nahi chalta). Agar streaming smooth na lage to backend
+AoiNetwork par le jao — code wahi chalega, kuch badalna nahi padega.
+
 ## Step 1: API_ID aur API_HASH lo
 
 1. https://my.telegram.org kholo, apne number se login karo.

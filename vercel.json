@@ -1,1 +1,9 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"echo 'Static frontend only - backend runs on AoiNetwork'","cleanUrls":true,"framework":null,"installCommand":"echo 'No install needed'","outputDirectory":"frontend"}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "functions": {
+    "backend/app.py": {
+      "maxDuration": 300
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[project]
+name = "steam-hub"
+version = "1.0.0"
+description = "Steam Hub - Telegram channel video website"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "pyrogram>=2.0.106",
+    "tgcrypto>=1.2.5",
+]
+
+# Pura Vercel par chalane ke liye: Vercel ko backend ka entrypoint batao.
+# (AoiNetwork par ye file ignore hoti hai, wahan Procfile/Dockerfile chalta hai.)
+[tool.vercel]
+entrypoint = "backend.app:app"

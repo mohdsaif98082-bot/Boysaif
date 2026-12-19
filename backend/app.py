@@ -33,6 +33,11 @@ DEMO_MODE = os.getenv("DEMO_MODE", "") == "1"
 SYNC_INTERVAL = int(os.getenv("SYNC_INTERVAL", "60"))
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "0"))  # 0 = scan full history
 CHUNK = 1024 * 1024  # Pyrogram streams in 1 MiB chunks
+# Vercel serverless: no always-on process, response body cap 4.5 MB.
+# We detect it and adapt: lazy connect + inline scan, stream in 4 MiB
+# range pieces (the browser player asks for the next piece itself).
+SERVERLESS = bool(os.getenv("VERCEL"))
+STREAM_PIECE = 4 * 1024 * 1024
 
 API_ID = os.getenv("API_ID", "")
 API_HASH = os.getenv("API_HASH", "")
@@ -42,7 +47,7 @@ CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "")
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
 SETUP_KEY = os.getenv("SETUP_KEY", "")
-DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
+DATA_DIR = Path(os.getenv("DATA_DIR", "/tmp/steamhub-data" if SERVERLESS else str(ROOT / "data")))
 CONFIG_PATH = DATA_DIR / "steamhub-config.json"
 bg_tasks: list = []
 
@@ -172,8 +177,11 @@ def env_config() -> dict:
     return {}
 
 
-async def start_telegram(cfg: dict):
-    """Connect with the given config, index the channel, keep syncing."""
+async def start_telegram(cfg: dict, background: bool = True):
+    """Connect with the given config, index the channel, keep syncing.
+
+    background=False (Vercel serverless): no sync loop / live handler,
+    caller awaits the scan inline instead."""
     global tg, channel_id, SITE_NAME
     from pyrogram import Client, filters
     from pyrogram.handlers import MessageHandler
@@ -197,11 +205,37 @@ async def start_telegram(cfg: dict):
             state["last_sync"] = int(time.time())
             print(f"[steam-hub] new video indexed: {message.id}", flush=True)
 
-    client.add_handler(MessageHandler(on_new_video, filters.chat(channel_id)))
+    if background:
+        client.add_handler(MessageHandler(on_new_video, filters.chat(channel_id)))
     tg = client
     state["error"] = ""
-    bg_tasks.append(asyncio.create_task(scan_history(limit=MAX_HISTORY)))
-    bg_tasks.append(asyncio.create_task(sync_loop()))
+    if background:
+        bg_tasks.append(asyncio.create_task(scan_history(limit=MAX_HISTORY)))
+        bg_tasks.append(asyncio.create_task(sync_loop()))
+
+
+_connect_lock = asyncio.Lock()
+
+
+async def ensure_ready():
+    """Serverless lazy start: connect + scan inline on first request,
+    rescan recent messages when the index is older than SYNC_INTERVAL."""
+    if DEMO_MODE or not SERVERLESS:
+        return
+    async with _connect_lock:
+        if tg is None:
+            cfg = env_config() or load_saved_config()
+            if not cfg:
+                return
+            try:
+                await start_telegram(cfg, background=False)
+            except Exception as exc:
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                print(f"[steam-hub] Telegram connect failed: {state['error']}", flush=True)
+                return
+            await scan_history(limit=MAX_HISTORY)
+        elif not state["scanning"] and time.time() - state["last_sync"] > SYNC_INTERVAL:
+            await scan_history(limit=50)
 
 
 @asynccontextmanager
@@ -211,6 +245,9 @@ async def lifespan(app: FastAPI):
             videos[v["id"]] = v
         state["ready"] = True
         print("[steam-hub] DEMO_MODE on, serving sample data", flush=True)
+    elif SERVERLESS:
+        # Connect lazily on first request; background tasks freeze here.
+        print("[steam-hub] Vercel serverless mode: lazy Telegram connect", flush=True)
     else:
         cfg = env_config() or load_saved_config()
         if cfg:
@@ -247,6 +284,7 @@ def check_password(request: Request):
 
 @app.get("/api/status")
 async def status():
+    await ensure_ready()
     return {
         "site_name": SITE_NAME,
         "ready": state["ready"],
@@ -262,6 +300,7 @@ async def status():
 @app.get("/api/videos")
 async def list_videos(request: Request, q: str = "", limit: int = 60, offset: int = 0):
     check_password(request)
+    await ensure_ready()
     items = sorted(videos.values(), key=lambda v: v["date"], reverse=True)
     if q.strip():
         needle = q.strip().lower()
@@ -274,6 +313,7 @@ async def list_videos(request: Request, q: str = "", limit: int = 60, offset: in
 @app.get("/api/videos/{video_id}")
 async def get_video(video_id: int, request: Request):
     check_password(request)
+    await ensure_ready()
     video = videos.get(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -281,6 +321,7 @@ async def get_video(video_id: int, request: Request):
 
 
 async def fetch_message(video_id: int):
+    await ensure_ready()
     if tg is None or channel_id is None:
         raise HTTPException(status_code=503, detail="Telegram is not connected yet")
     message = await tg.get_messages(channel_id, video_id)
@@ -325,6 +366,7 @@ async def thumbnail(video_id: int, request: Request):
 @app.api_route("/stream/{video_id}", methods=["GET", "HEAD"])
 async def stream(video_id: int, request: Request):
     check_password(request)
+    await ensure_ready()
     video = videos.get(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -347,6 +389,11 @@ async def stream(video_id: int, request: Request):
                                 headers={"Content-Range": f"bytes */{file_size}"})
             status_code = 206
 
+    if SERVERLESS and end - start + 1 > STREAM_PIECE:
+        # Vercel caps response bodies at 4.5 MB; serve 4 MiB pieces and
+        # let the player request the next range. Always 206 here.
+        end = start + STREAM_PIECE - 1
+        status_code = 206
     length = end - start + 1
     headers = {
         "Accept-Ranges": "bytes",
@@ -455,12 +502,14 @@ async def setup_submit(request: Request):
     if not cfg["api_id"].isdigit():
         raise HTTPException(status_code=400, detail="API_ID sirf number hona chahiye")
     try:
-        await start_telegram(cfg)
+        await start_telegram(cfg, background=not SERVERLESS)
     except Exception as exc:
         raise HTTPException(status_code=400,
                             detail=f"Telegram connect nahi hua ({type(exc).__name__}). "
                                    "API_ID/API_HASH/session check karo.")
     save_config(cfg)
+    if SERVERLESS:
+        await scan_history(limit=MAX_HISTORY)
     return {"ok": True, "message": "Connected. Channel scan shuru ho gaya hai."}
 
 
