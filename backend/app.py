@@ -421,11 +421,11 @@ document.getElementById('go').onclick = async () => {
     .forEach(id => body[id] = document.getElementById(id).value.trim());
   msg.textContent = 'Connect ho raha hai, ruko...';
   try {
-    const r = await fetch('/api/setup', {method:'POST',
+    const r = await fetch('api/setup', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
     const d = await r.json();
     if (r.ok) { msg.textContent = '✅ Ho gaya! Channel scan shuru ho gaya hai. Ab home page kholo.';
-      setTimeout(() => location.href = '/', 1800); }
+      setTimeout(() => location.href = './', 1800); }
     else msg.textContent = '❌ ' + (d.detail || 'Kuch galat hua, values check karo.');
   } catch (e) { msg.textContent = '❌ Server se connect nahi hua: ' + e.message; }
 };

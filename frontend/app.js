@@ -1,5 +1,10 @@
 (function () {
   var BACKEND = (window.STEAMHUB_BACKEND_URL || "").replace(/\/+$/, "");
+  if (!BACKEND) {
+    // Same-origin deploy: keep any subpath prefix (e.g. AoiNetwork serves
+    // apps at /<username>/<app>/) so /api, /thumb, /stream stay under it.
+    BACKEND = location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
+  }
   var PAGE = 60;
   var state = { q: "", offset: 0, total: 0, loading: false };
 
