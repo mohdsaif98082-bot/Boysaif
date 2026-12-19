@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Steam Hub</title>
+<meta name="description" content="Watch videos on Steam Hub">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="logo" href="#" id="homeLink">▶ <span id="siteName">Steam Hub</span></a>
+  <div class="searchbox">
+    <input id="search" type="search" placeholder="Search videos..." autocomplete="off">
+  </div>
+</header>
+
+<main>
+  <section id="playerSection" class="player-section" hidden>
+    <button id="backBtn" class="back-btn">← Back</button>
+    <div class="player-wrap">
+      <video id="player" controls playsinline preload="metadata"></video>
+    </div>
+    <h1 id="playerTitle"></h1>
+    <p id="playerMeta" class="meta"></p>
+    <p id="playerCaption" class="caption"></p>
+    <h2 class="more-title">More videos</h2>
+  </section>
+
+  <p id="status" class="status">Loading videos...</p>
+  <section id="grid" class="grid"></section>
+  <div class="loadmore-wrap">
+    <button id="loadMore" class="loadmore" hidden>Load more</button>
+  </div>
+</main>
+
+<footer>Steam Hub</footer>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

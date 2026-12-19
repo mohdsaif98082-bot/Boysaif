@@ -1,0 +1,125 @@
+# Steam Hub
+
+Private Telegram database channel ki videos ko website par dikhane aur
+play karne wali site. Channel ka thumbnail hi website par thumbnail hoga,
+purani saari videos history se aa jayengi, aur nayi video channel me
+dalte hi apne-aap website par aa jayegi. Video 3 GB tak ki chalegi
+(browser player me seek/forward bhi hoga).
+
+## Kaise kaam karta hai
+
+```
+Telegram private channel
+        │  (user session se padhta hai)
+        ▼
+Backend server (AoiNetwork)  ──  /api/videos, /thumb/<id>, /stream/<id>
+        ▲
+        │  (videos + thumbnails + streaming)
+Frontend website (Vercel)
+```
+
+- **Frontend** (`frontend/` folder) Vercel par host hoga.
+- **Backend** (`backend/` folder) AoiNetwork jaise hamesha-online server par
+  chalega, kyunki Vercel par badi video streaming aur Telegram session
+  hamesha online nahi reh sakta.
+- Chaaho to sirf backend deploy karke bhi poori site chal jayegi
+  (backend frontend bhi serve karta hai).
+
+## Step 1: API_ID aur API_HASH lo
+
+1. https://my.telegram.org kholo, apne number se login karo.
+2. **API development tools** me jao, app banao (koi bhi naam).
+3. Wahan **api_id** aur **api_hash** milega. Ye dono note kar lo.
+
+## Step 2: SESSION_STRING banao
+
+Apne computer par (ya kisi terminal app me):
+
+```bash
+pip install pyrogram tgcrypto
+python generate_session.py
+```
+
+Phone number, Telegram par aaya code, aur 2FA password (agar hai) dalo.
+Jo lambi si string milegi wahi `SESSION_STRING` hai.
+
+> ⚠️ **SESSION_STRING = tumhare Telegram account ki chaabi.**
+> Ise kisi ko mat bhejo, chat me mat dalo, GitHub par mat dalo.
+> Sirf hosting panel ke Environment Variables me dalo.
+
+## Step 3: CHANNEL_ID nikalo
+
+```bash
+python list_channels.py
+```
+
+Tumhare saare channels ki list id ke saath aa jayegi. Apne private
+database channel ki id (jaise `-1001234567890`) note kar lo.
+Dhyaan rahe: jis account ki session banayi hai, wo account us channel
+me hona chahiye (admin ho to best hai).
+
+## Step 4: Backend host karo (AoiNetwork)
+
+1. AoiNetwork par naya app banao, GitHub repo **mohdsaif98082-bot/Boysaif**
+   select karo (Dockerfile repo me hai, wahi use hoga).
+2. Environment Variables me ye dalo:
+
+   | Naam | Value |
+   |---|---|
+   | `API_ID` | Step 1 wala api_id |
+   | `API_HASH` | Step 1 wala api_hash |
+   | `SESSION_STRING` | Step 2 wali string |
+   | `CHANNEL_ID` | Step 3 wali channel id |
+   | `SITE_NAME` | `Steam Hub` |
+   | `SITE_PASSWORD` | (optional) site par password lagana ho to |
+
+3. Deploy karo. Logs me `Telegram session connected` aur
+   `indexed ... videos` dikhna chahiye.
+4. Backend ka URL khol kar dekho — site wahi se bhi chalegi, aur
+   `/api/status` par kitni videos index hui wo dikhega.
+
+## Step 5: Frontend Vercel par host karo
+
+1. `frontend/config.js` me backend ka URL dalo:
+
+   ```js
+   window.STEAMHUB_BACKEND_URL = "https://tumhara-backend-url";
+   ```
+
+   (GitHub par file edit karke commit kar do.)
+2. Vercel par **Add New Project** → repo **Boysaif** import karo.
+   Repo ke `vercel.json` se frontend folder apne-aap serve hoga.
+   Agar Vercel phir bhi galat folder uthaye, to Project Settings me
+   **Root Directory = `frontend`** set kar do.
+3. Deploy karo. Ho gaya — Vercel wali site par channel ki saari videos
+   thumbnail ke saath dikhengi aur wahi play hongi.
+
+## Roz ka use
+
+- Channel me nayi video dalo → 1 minute ke andar website par aa jayegi.
+- Video ka **caption** hi website par title banega (pehli line).
+  Caption nahi hai to file ka naam title banega.
+- Search box se title/caption search hota hai.
+
+## Dhyaan dene wali baatein
+
+- **Website public hai to private channel ki videos sabko dikhengi**
+  jiske paas site ka link hai. Password lagana ho to backend env me
+  `SITE_PASSWORD` set kar do.
+- Browser me **MP4 / WebM** video sabse achhi chalti hai. MKV ya HEVC
+  wali kuch videos kuch browsers me play nahi hoti (ye browser ki limit
+  hai, site ki nahi).
+- Pehli baar purani history scan hone me time lag sakta hai agar videos
+  bahut zyada hain. `MAX_HISTORY=200` set karke sirf latest 200 bhi
+  rakh sakte ho (`0` = saari).
+- Session kabhi leak ho jaye to Telegram Settings → Devices me jaakar
+  us session ko turant terminate kar do, phir nayi session bana kar
+  env me badal do.
+
+## Local test (bina Telegram ke)
+
+```bash
+pip install -r requirements.txt
+DEMO_MODE=1 uvicorn backend.app:app --port 8000
+# http://localhost:8000 kholo, demo videos dikhengi
+```
