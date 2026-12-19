@@ -18,8 +18,27 @@
 <main>
   <section id="playerSection" class="player-section" hidden>
     <button id="backBtn" class="back-btn">← Back</button>
-    <div class="player-wrap">
-      <video id="player" controls playsinline preload="metadata"></video>
+    <div class="player-wrap" id="playerWrap">
+      <video id="player" playsinline preload="metadata"></video>
+      <div class="sh-controls" id="shControls">
+        <div class="sh-top"><span id="shTitle"></span></div>
+        <div class="sh-center">
+          <button id="shBack10" class="sh-big" aria-label="10 second peeche">↺<small>10</small></button>
+          <button id="shPlay" class="sh-big sh-play" aria-label="Play/Pause">▶</button>
+          <button id="shFwd10" class="sh-big" aria-label="10 second aage">↻<small>10</small></button>
+        </div>
+        <div class="sh-bottom">
+          <input id="shSeek" type="range" min="0" max="1000" value="0">
+          <div class="sh-row">
+            <span id="shTime">0:00 / 0:00</span>
+            <span class="sh-spacer"></span>
+            <button id="shSpeed" class="sh-btn">1x</button>
+            <button id="shMute" class="sh-btn">🔊</button>
+            <button id="shFull" class="sh-btn">⛶</button>
+          </div>
+        </div>
+      </div>
+      <div class="sh-spinner" id="shSpinner" hidden></div>
     </div>
     <h1 id="playerTitle"></h1>
     <p id="playerMeta" class="meta"></p>

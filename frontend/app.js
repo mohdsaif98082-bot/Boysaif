@@ -63,9 +63,91 @@
     return el;
   }
 
+
+  // ---- Steam Hub apna player (custom controls) ----
+  var wrap = document.getElementById("playerWrap");
+  var controls = document.getElementById("shControls");
+  var playBtn = document.getElementById("shPlay");
+  var seek = document.getElementById("shSeek");
+  var timeEl = document.getElementById("shTime");
+  var spinner = document.getElementById("shSpinner");
+  var hideTimer = null, seeking = false;
+  function fmtClock(sec) {
+    if (!isFinite(sec)) sec = 0;
+    sec = Math.floor(sec);
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s2 = sec % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s2).padStart(2, "0");
+  }
+  function showControls() {
+    controls.classList.remove("sh-hide");
+    clearTimeout(hideTimer);
+    if (!player.paused) hideTimer = setTimeout(function () {
+      controls.classList.add("sh-hide");
+    }, 2800);
+  }
+  function togglePlay() {
+    if (player.paused) player.play().catch(function () {});
+    else player.pause();
+    showControls();
+  }
+  playBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePlay(); });
+  document.getElementById("shBack10").addEventListener("click", function (e) {
+    e.stopPropagation(); player.currentTime = Math.max(0, player.currentTime - 10); showControls();
+  });
+  document.getElementById("shFwd10").addEventListener("click", function (e) {
+    e.stopPropagation(); player.currentTime = Math.min(player.duration || 0, player.currentTime + 10); showControls();
+  });
+  wrap.addEventListener("click", function () {
+    if (controls.classList.contains("sh-hide")) showControls(); else togglePlay();
+  });
+  var lastTap = 0, lastX = 0;
+  wrap.addEventListener("touchend", function (e) {
+    var now = Date.now(), x = e.changedTouches[0].clientX;
+    if (now - lastTap < 300) {
+      var rect = wrap.getBoundingClientRect();
+      player.currentTime += (x - rect.left < rect.width / 2) ? -10 : 10;
+      showControls();
+    }
+    lastTap = now; lastX = x;
+  });
+  player.addEventListener("play", function () { playBtn.textContent = "⏸"; showControls(); });
+  player.addEventListener("pause", function () { playBtn.textContent = "▶"; showControls(); });
+  player.addEventListener("waiting", function () { spinner.hidden = false; });
+  player.addEventListener("playing", function () { spinner.hidden = true; });
+  player.addEventListener("canplay", function () { spinner.hidden = true; });
+  player.addEventListener("timeupdate", function () {
+    if (!seeking && player.duration) seek.value = Math.round(player.currentTime / player.duration * 1000);
+    timeEl.textContent = fmtClock(player.currentTime) + " / " + fmtClock(player.duration);
+  });
+  seek.addEventListener("input", function () { seeking = true; });
+  seek.addEventListener("change", function () {
+    if (player.duration) player.currentTime = seek.value / 1000 * player.duration;
+    seeking = false; showControls();
+  });
+  var speeds = [1, 1.25, 1.5, 2, 0.5], speedIdx = 0;
+  document.getElementById("shSpeed").addEventListener("click", function (e) {
+    e.stopPropagation();
+    speedIdx = (speedIdx + 1) % speeds.length;
+    player.playbackRate = speeds[speedIdx];
+    this.textContent = speeds[speedIdx] + "x"; showControls();
+  });
+  document.getElementById("shMute").addEventListener("click", function (e) {
+    e.stopPropagation();
+    player.muted = !player.muted;
+    this.textContent = player.muted ? "🔇" : "🔊"; showControls();
+  });
+  document.getElementById("shFull").addEventListener("click", function (e) {
+    e.stopPropagation();
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (wrap.requestFullscreen) wrap.requestFullscreen();
+    else if (player.webkitEnterFullscreen) player.webkitEnterFullscreen();
+    showControls();
+  });
+
   function openVideo(video) {
     playerSection.hidden = false;
     document.getElementById("playerTitle").textContent = video.title;
+    document.getElementById("shTitle").textContent = video.title;
     document.getElementById("playerMeta").textContent =
       [fmtDate(video.date), fmtSize(video.file_size), fmtDuration(video.duration)].filter(Boolean).join(" • ");
     var cap = document.getElementById("playerCaption");

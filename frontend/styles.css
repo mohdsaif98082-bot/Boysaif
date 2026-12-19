@@ -73,3 +73,27 @@ footer { text-align: center; color: var(--muted); padding: 24px; font-size: 13px
 .action-btn { background:#e50914; color:#fff; text-decoration:none; font-weight:600;
   padding:10px 16px; border-radius:999px; font-size:14px; }
 .action-btn:active { opacity:.8; }
+
+.player-wrap { position:relative; background:#000; border-radius:12px; overflow:hidden; }
+.player-wrap video { width:100%; display:block; aspect-ratio:16/9; background:#000; }
+.sh-controls { position:absolute; inset:0; display:flex; flex-direction:column;
+  justify-content:space-between; background:linear-gradient(rgba(0,0,0,.55),transparent 30%,transparent 65%,rgba(0,0,0,.7));
+  transition:opacity .25s; }
+.sh-controls.sh-hide { opacity:0; pointer-events:none; }
+.sh-top { padding:12px 14px; color:#fff; font-weight:600; font-size:15px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sh-center { display:flex; justify-content:center; align-items:center; gap:34px; }
+.sh-big { background:rgba(0,0,0,.45); color:#fff; border:none; border-radius:50%;
+  width:58px; height:58px; font-size:26px; cursor:pointer; position:relative; }
+.sh-big small { font-size:11px; display:block; margin-top:-6px; }
+.sh-play { width:74px; height:74px; font-size:32px; background:rgba(229,9,20,.9); }
+.sh-bottom { padding:0 14px 10px; }
+#shSeek { width:100%; accent-color:#e50914; height:22px; cursor:pointer; }
+.sh-row { display:flex; align-items:center; gap:8px; color:#fff; font-size:13px; }
+.sh-spacer { flex:1; }
+.sh-btn { background:rgba(255,255,255,.14); color:#fff; border:none; border-radius:8px;
+  padding:6px 12px; font-size:14px; cursor:pointer; }
+.sh-spinner { position:absolute; top:50%; left:50%; width:52px; height:52px; margin:-26px;
+  border:5px solid rgba(255,255,255,.25); border-top-color:#e50914; border-radius:50%;
+  animation:sh-spin .8s linear infinite; }
+@keyframes sh-spin { to { transform:rotate(360deg); } }
