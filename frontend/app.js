@@ -137,19 +137,34 @@
     timer = setTimeout(function () { state.q = searchEl.value.trim(); load(true); }, 350);
   });
 
-  fetch(apiUrl("/api/status"))
-    .then(function (r) { return r.json(); })
-    .then(function (s) {
-      if (s.setup_needed) {
-        statusEl.innerHTML = 'Setup baki hai — <a href="' + BACKEND + '/setup" ' +
-          'style="color:#ff8a8a;font-weight:700;text-decoration:underline">yahan click karke apni details fill karo</a>';
-      }
-      if (s.site_name) {
-        document.getElementById("siteName").textContent = s.site_name;
-        document.title = s.site_name;
-      }
-    })
-    .catch(function () {});
+  var scanTimer = null;
+  function pollStatus() {
+    fetch(apiUrl("/api/status"))
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (s.setup_needed) {
+          statusEl.innerHTML = 'Setup baki hai — <a href="' + BACKEND + '/setup" ' +
+            'style="color:#ff8a8a;font-weight:700;text-decoration:underline">yahan click karke apni details fill karo</a>';
+          return;
+        }
+        if (s.site_name) {
+          document.getElementById("siteName").textContent = s.site_name;
+          document.title = s.site_name;
+        }
+        if (!s.scan_complete && !s.demo) {
+          // Old videos abhi aa rahi hain: har poll scan ko aage badhata hai,
+          // grid khud refresh hoti rahegi, page band mat karo.
+          statusEl.textContent = s.videos + " videos mil gayi, purani videos abhi aa rahi hain...";
+          if (!state.q && state.offset <= PAGE) load(true);
+          scanTimer = setTimeout(pollStatus, 6000);
+        } else if (scanTimer) {
+          clearTimeout(scanTimer); scanTimer = null;
+          load(true);
+        }
+      })
+      .catch(function () { scanTimer = setTimeout(pollStatus, 8000); });
+  }
+  pollStatus();
 
   load(true);
 })();

@@ -38,6 +38,13 @@ me entrypoint, `vercel.json` me 300s duration). Vercel par chalane ke liye:
 3. `/setup` page Vercel par sirf temporary test ke liye hai — server
    restart par values ud jayengi, permanent ke liye env vars hi use karo.
 
+**Database cache (site fast karne ke liye):** `/setup` page par optional
+**MongoDB URI** bhi bhar sakte ho (ya hosting env me `MONGODB_URI`).
+Video list database me save ho jayegi — site turant khulegi, aur purani
+videos ka scan tukdo me hokar progress save karta rahega, taaki saari
+old videos aa jayein. Database na ho to bhi scan tukdo me chalta hai,
+bas Vercel restart par dobara shuru ho sakta hai.
+
 Vercel ki limits samajh lo: har response 4.5 MB tak ka hota hai, isliye
 video 4 MB ke tukdo me stream hoti hai (player apne-aap agla tukda
 mangta hai, seek bhi chalega, lekin badi video me ruk-ruk kar chal

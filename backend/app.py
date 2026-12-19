@@ -53,7 +53,11 @@ bg_tasks: list = []
 
 videos: dict[int, dict] = {}
 thumb_cache: dict[int, bytes] = {}
-state = {"ready": False, "scanning": False, "error": "", "last_sync": 0, "demo": DEMO_MODE}
+state = {"ready": False, "scanning": False, "error": "", "last_sync": 0, "demo": DEMO_MODE,
+         "scan_complete": False, "oldest_id": 0, "db_cache": False}
+MONGODB_URI = os.getenv("MONGODB_URI", "")
+mongo_uri = MONGODB_URI
+_mongo_col = None
 tg = None  # Pyrogram client
 channel_id: int | None = None
 
@@ -110,31 +114,148 @@ def index_message(message) -> bool:
     return True
 
 
-async def scan_history(limit: int):
-    """Scan channel history (newest first) and index every video."""
-    if tg is None or channel_id is None:
+def _mongo():
+    """MongoDB collection for the video index cache, or None."""
+    global _mongo_col
+    if _mongo_col is not None:
+        return _mongo_col
+    if not mongo_uri:
+        return None
+    try:
+        from pymongo import MongoClient
+        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
+        _mongo_col = client.get_default_database()["steamhub_videos"]
+        state["db_cache"] = True
+        return _mongo_col
+    except Exception as exc:
+        print(f"[steam-hub] MongoDB connect failed: {exc}", flush=True)
+        return None
+
+
+def save_index_cache():
+    """Persist indexed videos + scan progress (MongoDB if set, else file)."""
+    meta = {"_id": "__meta__", "scan_complete": state["scan_complete"],
+            "oldest_id": state["oldest_id"], "last_sync": state["last_sync"]}
+    col = _mongo()
+    if col is not None:
+        try:
+            from pymongo import UpdateOne
+            ops = [UpdateOne({"_id": v["id"]}, {"$set": v}, upsert=True)
+                   for v in videos.values()]
+            ops.append(UpdateOne({"_id": "__meta__"}, {"$set": meta}, upsert=True))
+            if ops:
+                col.bulk_write(ops, ordered=False)
+            return
+        except Exception as exc:
+            print(f"[steam-hub] MongoDB save failed: {exc}", flush=True)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / "index-cache.json").write_text(
+            json.dumps({"meta": meta, "videos": list(videos.values())}))
+    except Exception as exc:
+        print(f"[steam-hub] index cache save failed: {exc}", flush=True)
+
+
+def load_index_cache():
+    """Load previously indexed videos so the site opens instantly."""
+    col = _mongo()
+    try:
+        if col is not None:
+            for doc in col.find({}):
+                if doc.get("_id") == "__meta__":
+                    state["scan_complete"] = bool(doc.get("scan_complete"))
+                    state["oldest_id"] = int(doc.get("oldest_id") or 0)
+                    state["last_sync"] = int(doc.get("last_sync") or 0)
+                else:
+                    doc.pop("_id", None)
+                    videos[doc["id"]] = doc
+        else:
+            path = DATA_DIR / "index-cache.json"
+            if path.is_file():
+                data = json.loads(path.read_text())
+                meta = data.get("meta", {})
+                state["scan_complete"] = bool(meta.get("scan_complete"))
+                state["oldest_id"] = int(meta.get("oldest_id") or 0)
+                state["last_sync"] = int(meta.get("last_sync") or 0)
+                for v in data.get("videos", []):
+                    videos[v["id"]] = v
+        if videos:
+            state["ready"] = True
+            print(f"[steam-hub] loaded {len(videos)} videos from cache "
+                  f"(scan_complete={state['scan_complete']})", flush=True)
+    except Exception as exc:
+        print(f"[steam-hub] index cache load failed: {exc}", flush=True)
+
+
+async def scan_batch(batch: int = 300):
+    """Scan the next chunk of older channel history and save progress.
+
+    Resumable: oldest_id remembers where we stopped, so even on Vercel
+    (where one request cannot scan a huge channel) every page load /
+    status poll moves the scan forward until ALL old videos are in."""
+    if tg is None or channel_id is None or state["scanning"]:
+        return
+    if state["scan_complete"]:
         return
     state["scanning"] = True
     try:
-        count = 0
-        async for message in tg.get_chat_history(channel_id, limit=limit):
-            if index_message(message):
-                count += 1
+        seen = 0
+        async for message in tg.get_chat_history(
+                channel_id, limit=batch, offset_id=state["oldest_id"]):
+            seen += 1
+            state["oldest_id"] = message.id
+            index_message(message)
+        if seen < batch:
+            state["scan_complete"] = True
         state["ready"] = True
         state["error"] = ""
         state["last_sync"] = int(time.time())
-        print(f"[steam-hub] indexed {len(videos)} videos (scan added/updated {count})", flush=True)
-    except Exception as exc:  # keep the site up, surface the error on /api/status
+        save_index_cache()
+        print(f"[steam-hub] scan batch: +{seen} messages, {len(videos)} videos, "
+              f"complete={state['scan_complete']}", flush=True)
+    except Exception as exc:
         state["error"] = f"{type(exc).__name__}: {exc}"
         print(f"[steam-hub] scan failed: {state['error']}", flush=True)
     finally:
         state["scanning"] = False
 
 
+async def scan_latest(limit: int = 50):
+    """Pick up new uploads (newest messages) after the full scan is done."""
+    if tg is None or channel_id is None or state["scanning"]:
+        return
+    state["scanning"] = True
+    try:
+        async for message in tg.get_chat_history(channel_id, limit=limit):
+            index_message(message)
+        state["ready"] = True
+        state["error"] = ""
+        state["last_sync"] = int(time.time())
+        save_index_cache()
+    except Exception as exc:
+        state["error"] = f"{type(exc).__name__}: {exc}"
+        print(f"[steam-hub] sync failed: {state['error']}", flush=True)
+    finally:
+        state["scanning"] = False
+
+
+async def scan_history(limit: int):
+    """Full scan (background server): batch until done or limit hit."""
+    scanned = 0
+    while not state["scan_complete"]:
+        await scan_batch(batch=300)
+        scanned += 300
+        if limit and scanned >= limit:
+            break
+
+
 async def sync_loop():
     while True:
         await asyncio.sleep(SYNC_INTERVAL)
-        await scan_history(limit=50)  # catch new uploads automatically
+        if state["scan_complete"]:
+            await scan_latest(limit=50)
+        else:
+            await scan_batch(batch=300)
 
 
 DEMO_VIDEOS = [
@@ -173,7 +294,7 @@ def env_config() -> dict:
     if API_ID and API_HASH and SESSION_STRING and CHANNEL_ID_RAW:
         return {"api_id": API_ID, "api_hash": API_HASH,
                 "session_string": SESSION_STRING, "channel_id": CHANNEL_ID_RAW,
-                "site_name": SITE_NAME}
+                "site_name": SITE_NAME, "mongodb_uri": MONGODB_URI}
     return {}
 
 
@@ -182,7 +303,7 @@ async def start_telegram(cfg: dict, background: bool = True):
 
     background=False (Vercel serverless): no sync loop / live handler,
     caller awaits the scan inline instead."""
-    global tg, channel_id, SITE_NAME
+    global tg, channel_id, SITE_NAME, mongo_uri, _mongo_col
     from pyrogram import Client, filters
     from pyrogram.handlers import MessageHandler
 
@@ -199,6 +320,10 @@ async def start_telegram(cfg: dict, background: bool = True):
     print(f"[steam-hub] Telegram session connected as {me.first_name} (id {me.id})", flush=True)
     if cfg.get("site_name"):
         SITE_NAME = cfg["site_name"]
+    if cfg.get("mongodb_uri"):
+        mongo_uri = cfg["mongodb_uri"]
+        _mongo_col = None
+    load_index_cache()
 
     async def on_new_video(_client, message):
         if index_message(message):
@@ -233,9 +358,11 @@ async def ensure_ready():
                 state["error"] = f"{type(exc).__name__}: {exc}"
                 print(f"[steam-hub] Telegram connect failed: {state['error']}", flush=True)
                 return
-            await scan_history(limit=MAX_HISTORY)
+            await scan_batch(batch=300)
+        elif not state["scan_complete"]:
+            await scan_batch(batch=300)
         elif not state["scanning"] and time.time() - state["last_sync"] > SYNC_INTERVAL:
-            await scan_history(limit=50)
+            await scan_latest(limit=50)
 
 
 @asynccontextmanager
@@ -244,6 +371,7 @@ async def lifespan(app: FastAPI):
         for v in DEMO_VIDEOS:
             videos[v["id"]] = v
         state["ready"] = True
+        state["scan_complete"] = True
         print("[steam-hub] DEMO_MODE on, serving sample data", flush=True)
     elif SERVERLESS:
         # Connect lazily on first request; background tasks freeze here.
@@ -294,6 +422,8 @@ async def status():
         "setup_needed": (not DEMO_MODE and tg is None),
         "error": state["error"],
         "last_sync": state["last_sync"],
+        "scan_complete": state["scan_complete"],
+        "db_cache": state["db_cache"],
     }
 
 
@@ -307,7 +437,8 @@ async def list_videos(request: Request, q: str = "", limit: int = 60, offset: in
         items = [v for v in items if needle in v["title"].lower() or needle in v["caption"].lower()]
     total = len(items)
     page = items[offset: offset + max(1, min(limit, 200))]
-    return {"total": total, "videos": page, "scanning": state["scanning"]}
+    return {"total": total, "videos": page, "scanning": state["scanning"],
+            "scan_complete": state["scan_complete"]}
 
 
 @app.get("/api/videos/{video_id}")
@@ -456,6 +587,8 @@ Ye page sirf tum khud bharo, kisi ko link ke saath session mat bhejo.</div>
 <label>API_HASH</label><input id="api_hash" placeholder="api_hash yahan paste karo">
 <label>SESSION_STRING</label><input id="session_string" placeholder="session string yahan paste karo">
 <label>CHANNEL_ID</label><input id="channel_id" placeholder="-1001234567890">
+<label>MongoDB URI (optional — video list database me save hogi, site fast khulegi)</label>
+<input id="mongodb_uri" placeholder="mongodb+srv://... (optional)">
 <label>Website ka naam</label><input id="site_name" value="Steam Hub">
 <label>Setup key (agar hosting me SETUP_KEY set kiya hai)</label><input id="setup_key" placeholder="optional">
 <button id="go">Save karke connect karo</button>
@@ -464,7 +597,7 @@ Ye page sirf tum khud bharo, kisi ko link ke saath session mat bhejo.</div>
 document.getElementById('go').onclick = async () => {
   const msg = document.getElementById('msg');
   const body = {};
-  ['api_id','api_hash','session_string','channel_id','site_name','setup_key']
+  ['api_id','api_hash','session_string','channel_id','mongodb_uri','site_name','setup_key']
     .forEach(id => body[id] = document.getElementById(id).value.trim());
   msg.textContent = 'Connect ho raha hai, ruko...';
   try {
@@ -495,7 +628,8 @@ async def setup_submit(request: Request):
         raise HTTPException(status_code=403,
                             detail="Setup pehle se ho chuka hai. Badalna hai to hosting env me SETUP_KEY set karo.")
     cfg = {k: str(body.get(k, "")).strip()
-           for k in ("api_id", "api_hash", "session_string", "channel_id", "site_name")}
+           for k in ("api_id", "api_hash", "session_string", "channel_id",
+                     "mongodb_uri", "site_name")}
     missing = [k for k in ("api_id", "api_hash", "session_string", "channel_id") if not cfg[k]]
     if missing:
         raise HTTPException(status_code=400, detail="Ye fill karna baki hai: " + ", ".join(missing))
@@ -509,7 +643,7 @@ async def setup_submit(request: Request):
                                    "API_ID/API_HASH/session check karo.")
     save_config(cfg)
     if SERVERLESS:
-        await scan_history(limit=MAX_HISTORY)
+        await scan_batch(batch=300)
     return {"ok": True, "message": "Connected. Channel scan shuru ho gaya hai."}
 
 
