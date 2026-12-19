@@ -5,15 +5,17 @@ Reads videos from a private Telegram channel with a user session (Pyrogram),
 serves thumbnails + metadata, and streams videos (up to 3 GB) with HTTP
 Range support so the browser player can seek.
 
-Secrets come ONLY from environment variables. Never put them in the repo:
+Secrets come from environment variables OR the /setup page (saved only on
+the hosting server, in data/steamhub-config.json). Never put them in the repo:
   API_ID, API_HASH, SESSION_STRING, CHANNEL_ID
 Optional:
-  SITE_NAME (default "Steam Hub"), SITE_PASSWORD, PORT,
+  SITE_NAME (default "Steam Hub"), SITE_PASSWORD, SETUP_KEY, PORT,
   SYNC_INTERVAL seconds (default 60), MAX_HISTORY (0 = all), DEMO_MODE=1
 """
 
 import asyncio
 import io
+import json
 import os
 import re
 import time
@@ -22,7 +24,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 SITE_NAME = os.getenv("SITE_NAME", "Steam Hub")
@@ -39,6 +41,10 @@ CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "")
 
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend"
+SETUP_KEY = os.getenv("SETUP_KEY", "")
+DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
+CONFIG_PATH = DATA_DIR / "steamhub-config.json"
+bg_tasks: list = []
 
 videos: dict[int, dict] = {}
 thumb_cache: dict[int, bytes] = {}
@@ -139,48 +145,88 @@ DEMO_VIDEOS = [
 ]
 
 
+
+def load_saved_config() -> dict:
+    try:
+        if CONFIG_PATH.is_file():
+            return json.loads(CONFIG_PATH.read_text())
+    except Exception as exc:
+        print(f"[steam-hub] saved config unreadable: {exc}", flush=True)
+    return {}
+
+
+def save_config(cfg: dict):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg))
+    try:
+        CONFIG_PATH.chmod(0o600)
+    except OSError:
+        pass
+
+
+def env_config() -> dict:
+    if API_ID and API_HASH and SESSION_STRING and CHANNEL_ID_RAW:
+        return {"api_id": API_ID, "api_hash": API_HASH,
+                "session_string": SESSION_STRING, "channel_id": CHANNEL_ID_RAW,
+                "site_name": SITE_NAME}
+    return {}
+
+
+async def start_telegram(cfg: dict):
+    """Connect with the given config, index the channel, keep syncing."""
+    global tg, channel_id, SITE_NAME
+    from pyrogram import Client, filters
+    from pyrogram.handlers import MessageHandler
+
+    channel_id = parse_channel_id(str(cfg["channel_id"]))
+    client = Client(
+        "steamhub",
+        api_id=int(cfg["api_id"]),
+        api_hash=cfg["api_hash"],
+        session_string=cfg["session_string"],
+        in_memory=True,
+    )
+    await client.start()
+    me = await client.get_me()
+    print(f"[steam-hub] Telegram session connected as {me.first_name} (id {me.id})", flush=True)
+    if cfg.get("site_name"):
+        SITE_NAME = cfg["site_name"]
+
+    async def on_new_video(_client, message):
+        if index_message(message):
+            state["last_sync"] = int(time.time())
+            print(f"[steam-hub] new video indexed: {message.id}", flush=True)
+
+    client.add_handler(MessageHandler(on_new_video, filters.chat(channel_id)))
+    tg = client
+    state["error"] = ""
+    bg_tasks.append(asyncio.create_task(scan_history(limit=MAX_HISTORY)))
+    bg_tasks.append(asyncio.create_task(sync_loop()))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global tg, channel_id
-    tasks = []
     if DEMO_MODE:
         for v in DEMO_VIDEOS:
             videos[v["id"]] = v
         state["ready"] = True
         print("[steam-hub] DEMO_MODE on, serving sample data", flush=True)
-    elif API_ID and API_HASH and SESSION_STRING and CHANNEL_ID_RAW:
-        from pyrogram import Client, filters
-        from pyrogram.handlers import MessageHandler
-
-        channel_id = parse_channel_id(CHANNEL_ID_RAW)
-        tg = Client(
-            "steamhub",
-            api_id=int(API_ID),
-            api_hash=API_HASH,
-            session_string=SESSION_STRING,
-            in_memory=True,
-        )
-        await tg.start()
-        me = await tg.get_me()
-        print(f"[steam-hub] Telegram session connected as {me.first_name} (id {me.id})", flush=True)
-
-        async def on_new_video(client, message):
-            if index_message(message):
-                state["last_sync"] = int(time.time())
-                print(f"[steam-hub] new video indexed: {message.id}", flush=True)
-
-        tg.add_handler(MessageHandler(on_new_video, filters.chat(channel_id)))
-        tasks.append(asyncio.create_task(scan_history(limit=MAX_HISTORY)))
-        tasks.append(asyncio.create_task(sync_loop()))
     else:
-        state["error"] = "Missing env: API_ID, API_HASH, SESSION_STRING, CHANNEL_ID"
-        print(f"[steam-hub] {state['error']}", flush=True)
+        cfg = env_config() or load_saved_config()
+        if cfg:
+            try:
+                await start_telegram(cfg)
+            except Exception as exc:
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                print(f"[steam-hub] Telegram connect failed: {state['error']}", flush=True)
+        else:
+            state["error"] = "Setup needed: open /setup and fill your details"
+            print("[steam-hub] no config yet - waiting for /setup", flush=True)
     yield
-    for t in tasks:
+    for t in bg_tasks:
         t.cancel()
     if tg is not None:
         await tg.stop()
-
 
 app = FastAPI(title=SITE_NAME, lifespan=lifespan)
 app.add_middleware(
@@ -207,6 +253,7 @@ async def status():
         "scanning": state["scanning"],
         "videos": len(videos),
         "demo": state["demo"],
+        "setup_needed": (not DEMO_MODE and tg is None),
         "error": state["error"],
         "last_sync": state["last_sync"],
     }
@@ -338,6 +385,83 @@ async def stream(video_id: int, request: Request):
 @app.get("/health")
 async def health():
     return {"ok": True, "videos": len(videos)}
+
+
+
+SETUP_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam Hub Setup</title><style>
+body{background:#0b0f16;color:#e8eef7;font-family:system-ui,sans-serif;margin:0;padding:24px 16px}
+.box{max-width:520px;margin:0 auto;background:#131a26;border:1px solid #22314a;border-radius:16px;padding:24px}
+h1{font-size:22px;margin:0 0 6px}.sub{color:#93a4bb;font-size:14px;margin-bottom:18px;line-height:1.5}
+label{display:block;font-size:13px;color:#93a4bb;margin:14px 0 6px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #2a3850;background:#0b0f16;color:#e8eef7;font-size:15px}
+button{width:100%;margin-top:22px;padding:14px;border:0;border-radius:999px;background:#e50914;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+#msg{margin-top:16px;font-size:14px;line-height:1.5;white-space:pre-wrap}
+.warn{background:#2a1a1a;border:1px solid #5a2a2a;border-radius:10px;padding:12px;font-size:13px;line-height:1.5;color:#ffb4b4}
+</style></head><body><div class="box">
+<h1>▶ Steam Hub Setup</h1>
+<p class="sub">Yahan apni details khud fill karo. Ye sirf is server par save hongi,
+repo/GitHub par nahi jayengi.</p>
+<div class="warn">Session string tumhare Telegram account ki chaabi hai.
+Ye page sirf tum khud bharo, kisi ko link ke saath session mat bhejo.</div>
+<label>API_ID</label><input id="api_id" inputmode="numeric" placeholder="12345678">
+<label>API_HASH</label><input id="api_hash" placeholder="api_hash yahan paste karo">
+<label>SESSION_STRING</label><input id="session_string" placeholder="session string yahan paste karo">
+<label>CHANNEL_ID</label><input id="channel_id" placeholder="-1001234567890">
+<label>Website ka naam</label><input id="site_name" value="Steam Hub">
+<label>Setup key (agar hosting me SETUP_KEY set kiya hai)</label><input id="setup_key" placeholder="optional">
+<button id="go">Save karke connect karo</button>
+<div id="msg"></div></div>
+<script>
+document.getElementById('go').onclick = async () => {
+  const msg = document.getElementById('msg');
+  const body = {};
+  ['api_id','api_hash','session_string','channel_id','site_name','setup_key']
+    .forEach(id => body[id] = document.getElementById(id).value.trim());
+  msg.textContent = 'Connect ho raha hai, ruko...';
+  try {
+    const r = await fetch('/api/setup', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if (r.ok) { msg.textContent = '✅ Ho gaya! Channel scan shuru ho gaya hai. Ab home page kholo.';
+      setTimeout(() => location.href = '/', 1800); }
+    else msg.textContent = '❌ ' + (d.detail || 'Kuch galat hua, values check karo.');
+  } catch (e) { msg.textContent = '❌ Server se connect nahi hua: ' + e.message; }
+};
+</script></body></html>"""
+
+
+@app.get("/setup", response_class=HTMLResponse)
+async def setup_page():
+    return SETUP_HTML
+
+
+@app.post("/api/setup")
+async def setup_submit(request: Request):
+    if DEMO_MODE:
+        raise HTTPException(status_code=400, detail="Demo mode me setup band hai")
+    body = await request.json()
+    if SETUP_KEY and body.get("setup_key", "") != SETUP_KEY:
+        raise HTTPException(status_code=403, detail="Setup key galat hai")
+    if tg is not None and not SETUP_KEY:
+        raise HTTPException(status_code=403,
+                            detail="Setup pehle se ho chuka hai. Badalna hai to hosting env me SETUP_KEY set karo.")
+    cfg = {k: str(body.get(k, "")).strip()
+           for k in ("api_id", "api_hash", "session_string", "channel_id", "site_name")}
+    missing = [k for k in ("api_id", "api_hash", "session_string", "channel_id") if not cfg[k]]
+    if missing:
+        raise HTTPException(status_code=400, detail="Ye fill karna baki hai: " + ", ".join(missing))
+    if not cfg["api_id"].isdigit():
+        raise HTTPException(status_code=400, detail="API_ID sirf number hona chahiye")
+    try:
+        await start_telegram(cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=400,
+                            detail=f"Telegram connect nahi hua ({type(exc).__name__}). "
+                                   "API_ID/API_HASH/session check karo.")
+    save_config(cfg)
+    return {"ok": True, "message": "Connected. Channel scan shuru ho gaya hai."}
 
 
 # Serve the frontend from the backend too, so a single AoiNetwork deploy

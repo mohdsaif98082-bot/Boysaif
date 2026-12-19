@@ -135,6 +135,10 @@
   fetch(apiUrl("/api/status"))
     .then(function (r) { return r.json(); })
     .then(function (s) {
+      if (s.setup_needed) {
+        statusEl.innerHTML = 'Setup baki hai — <a href="' + BACKEND + '/setup" ' +
+          'style="color:#ff8a8a;font-weight:700;text-decoration:underline">yahan click karke apni details fill karo</a>';
+      }
       if (s.site_name) {
         document.getElementById("siteName").textContent = s.site_name;
         document.title = s.site_name;

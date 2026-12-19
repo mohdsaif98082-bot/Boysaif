@@ -58,6 +58,20 @@ database channel ki id (jaise `-1001234567890`) note kar lo.
 Dhyaan rahe: jis account ki session banayi hai, wo account us channel
 me hona chahiye (admin ho to best hai).
 
+## Sabse asaan tareeka: /setup page par khud fill karo
+
+Backend deploy karne ke baad browser me backend URL ke aage `/setup` kholo
+(jaise `https://tumhara-backend/setup`). Wahan API_ID, API_HASH,
+SESSION_STRING aur CHANNEL_ID khud fill karke **Save karke connect karo**
+dabao. Values sirf us server par save hongi, repo/GitHub par nahi jayengi,
+aur channel scan turant shuru ho jayega.
+
+- Setup ek baar ho jane ke baad page lock ho jata hai. Dobara badalna ho
+  to hosting env me `SETUP_KEY` set karke wahi key form me dalo.
+- Dhyaan rahe: kuch hosting par redeploy ke baad server ki files reset ho
+  sakti hain, tab /setup phir se fill karna padega. Permanent chahiye to
+  neeche wala env-vars tareeka best hai.
+
 ## Step 4: Backend host karo (AoiNetwork)
 
 1. AoiNetwork par naya app banao, GitHub repo **mohdsaif98082-bot/Boysaif**
