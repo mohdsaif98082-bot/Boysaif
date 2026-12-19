@@ -72,6 +72,20 @@
     cap.textContent = video.caption && video.caption !== video.title ? video.caption : "";
     player.poster = apiUrl("/thumb/" + video.id);
     player.src = apiUrl("/stream/" + video.id);
+    var streamUrl = new URL(apiUrl("/stream/" + video.id), location.href).href;
+    var noScheme = streamUrl.replace(/^https?:\/\//, "");
+    document.getElementById("vlcBtn").href =
+      "intent://" + noScheme + "#Intent;scheme=https;package=org.videolan.vlc;type=video/*;end";
+    document.getElementById("mxBtn").href =
+      "intent://" + noScheme + "#Intent;scheme=https;package=com.mxtech.videoplayer.ad;type=video/*;end";
+    document.getElementById("downloadBtn").href = apiUrl("/stream/" + video.id + "?download=1");
+    var isMkv = (video.mime_type || "").indexOf("matroska") >= 0 ||
+      /\.mkv$/i.test(video.file_name || "") || /x265|hevc/i.test(video.title || "");
+    var note = document.getElementById("formatNote");
+    note.hidden = !isMkv;
+    if (isMkv) note.textContent =
+      "Ye MKV/HEVC movie hai — browser player ise nahi chala pata. " +
+      "Neeche VLC ya MX Player wala button dabao, movie bina download kiye wahi chalegi.";
     player.play().catch(function () { /* user can press play */ });
     window.scrollTo({ top: 0, behavior: "smooth" });
     history.replaceState(null, "", "#watch=" + video.id);

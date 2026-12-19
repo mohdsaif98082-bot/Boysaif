@@ -67,3 +67,9 @@ footer { text-align: center; color: var(--muted); padding: 24px; font-size: 13px
   #playerTitle { font-size: 18px; }
   main { padding: 14px 10px 32px; }
 }
+
+.format-note { color:#fbbf24; font-size:14px; line-height:1.5; }
+.player-actions { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 4px; }
+.action-btn { background:#e50914; color:#fff; text-decoration:none; font-weight:600;
+  padding:10px 16px; border-radius:999px; font-size:14px; }
+.action-btn:active { opacity:.8; }

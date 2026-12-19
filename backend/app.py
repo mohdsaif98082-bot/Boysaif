@@ -638,7 +638,9 @@ async def stream(video_id: int, request: Request):
         "Accept-Ranges": "bytes",
         "Content-Length": str(length),
         "Content-Type": video["mime_type"],
-        "Content-Disposition": f'inline; filename="{video["file_name"]}"',
+        "Content-Disposition": (
+            "attachment" if request.query_params.get("download") else "inline"
+        ) + f'; filename="{video["file_name"]}"',
         "Cache-Control": "no-store",
     }
     if status_code == 206:
