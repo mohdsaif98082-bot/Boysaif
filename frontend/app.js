@@ -239,8 +239,8 @@
       .then(function (r) { return r.json(); })
       .then(function (s) {
         if (s.setup_needed) {
-          statusEl.innerHTML = 'Setup baki hai — <a href="' + BACKEND + '/setup" ' +
-            'style="color:#ff8a8a;font-weight:700;text-decoration:underline">yahan click karke apni details fill karo</a>';
+          // Setup ka zikr home par nahi — wo sirf /setup par hai.
+          statusEl.textContent = "Videos load ho rahi hain...";
           return;
         }
         if (s.site_name) {
