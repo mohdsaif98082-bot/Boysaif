@@ -14,6 +14,7 @@ Optional:
 """
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -54,10 +55,12 @@ bg_tasks: list = []
 videos: dict[int, dict] = {}
 thumb_cache: dict[int, bytes] = {}
 state = {"ready": False, "scanning": False, "error": "", "last_sync": 0, "demo": DEMO_MODE,
-         "scan_complete": False, "oldest_id": 0, "db_cache": False}
+         "scan_complete": False, "oldest_id": 0, "db_cache": False,
+         "channel_title": ""}
 MONGODB_URI = os.getenv("MONGODB_URI", "")
 mongo_uri = MONGODB_URI
 _mongo_col = None
+_mongo_client = None
 tg = None  # Pyrogram client
 channel_id: int | None = None
 
@@ -114,22 +117,37 @@ def index_message(message) -> bool:
     return True
 
 
+def _mongo_db():
+    global _mongo_client
+    if _mongo_client is not None:
+        return _mongo_client.get_default_database()
+    if not mongo_uri:
+        return None
+    try:
+        from pymongo import MongoClient
+        _mongo_client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
+        state["db_cache"] = True
+        return _mongo_client.get_default_database()
+    except Exception as exc:
+        print(f"[steam-hub] MongoDB connect failed: {exc}", flush=True)
+        return None
+
+
 def _mongo():
     """MongoDB collection for the video index cache, or None."""
     global _mongo_col
     if _mongo_col is not None:
         return _mongo_col
-    if not mongo_uri:
+    db = _mongo_db()
+    if db is None:
         return None
-    try:
-        from pymongo import MongoClient
-        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
-        _mongo_col = client.get_default_database()["steamhub_videos"]
-        state["db_cache"] = True
-        return _mongo_col
-    except Exception as exc:
-        print(f"[steam-hub] MongoDB connect failed: {exc}", flush=True)
-        return None
+    _mongo_col = db["steamhub_videos"]
+    return _mongo_col
+
+
+def _config_col():
+    db = _mongo_db()
+    return db["steamhub_config"] if db is not None else None
 
 
 def save_index_cache():
@@ -273,6 +291,17 @@ DEMO_VIDEOS = [
 
 
 def load_saved_config() -> dict:
+    """Saved setup values: MongoDB first (survives rehost/redeploy),
+    then the local file. Needs MONGODB_URI in hosting env once so the
+    server can find the database after a redeploy."""
+    col = _config_col()
+    if col is not None:
+        try:
+            doc = col.find_one({"_id": "config"})
+            if doc and doc.get("cfg"):
+                return doc["cfg"]
+        except Exception as exc:
+            print(f"[steam-hub] DB config load failed: {exc}", flush=True)
     try:
         if CONFIG_PATH.is_file():
             return json.loads(CONFIG_PATH.read_text())
@@ -281,13 +310,46 @@ def load_saved_config() -> dict:
     return {}
 
 
-def save_config(cfg: dict):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(cfg))
+def _setup_key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest() if key else ""
+
+
+def save_config(cfg: dict, setup_key: str = ""):
+    """Save setup values to MongoDB (permanent) + local file.
+    The setup PIN is stored only as a hash; changing setup later
+    through /setup requires that PIN."""
+    global mongo_uri, _mongo_client, _mongo_col
+    if cfg.get("mongodb_uri") and cfg["mongodb_uri"] != mongo_uri:
+        mongo_uri = cfg["mongodb_uri"]
+        _mongo_client = None
+        _mongo_col = None
+    col = _config_col()
+    if col is not None:
+        try:
+            doc = {"cfg": cfg}
+            if setup_key:
+                doc["setup_key_hash"] = _setup_key_hash(setup_key)
+            col.update_one({"_id": "config"}, {"$set": doc}, upsert=True)
+            print("[steam-hub] config saved to MongoDB (rehost-safe)", flush=True)
+        except Exception as exc:
+            print(f"[steam-hub] DB config save failed: {exc}", flush=True)
     try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(cfg))
         CONFIG_PATH.chmod(0o600)
-    except OSError:
-        pass
+    except Exception as exc:
+        print(f"[steam-hub] config file save failed: {exc}", flush=True)
+
+
+def stored_setup_key_hash() -> str:
+    col = _config_col()
+    if col is not None:
+        try:
+            doc = col.find_one({"_id": "config"}) or {}
+            return doc.get("setup_key_hash", "")
+        except Exception:
+            return ""
+    return ""
 
 
 def env_config() -> dict:
@@ -298,12 +360,46 @@ def env_config() -> dict:
     return {}
 
 
+async def resolve_channel(client):
+    """Make sure the configured channel is actually readable.
+
+    A private channel given only as a -100... id is unknown to a fresh
+    Pyrogram session until its access hash is cached, so get_chat /
+    get_chat_history can fail with PeerIdInvalid even though the
+    account is a member. Walking the dialog list once caches the peer.
+    Raises with a clear message when the channel still cannot be read,
+    instead of silently indexing zero videos."""
+    try:
+        chat = await client.get_chat(channel_id)
+    except Exception:
+        chat = None
+        if isinstance(channel_id, int):
+            async for dialog in client.get_dialogs():
+                if getattr(dialog.chat, "id", None) == channel_id:
+                    chat = dialog.chat
+                    break
+        if chat is None:
+            raise ValueError(
+                "Channel nahi mila: CHANNEL_ID (-100 wala poora number) "
+                "check karo, aur session wala Telegram account us private "
+                "channel ka member hona chahiye")
+        # Peer is cached now; fetch the full chat object.
+        try:
+            chat = await client.get_chat(channel_id)
+        except Exception:
+            pass
+    state["channel_title"] = getattr(chat, "title", "") or ""
+    print(f"[steam-hub] channel resolved: {state['channel_title']!r} ({channel_id})",
+          flush=True)
+    return chat
+
+
 async def start_telegram(cfg: dict, background: bool = True):
     """Connect with the given config, index the channel, keep syncing.
 
     background=False (Vercel serverless): no sync loop / live handler,
     caller awaits the scan inline instead."""
-    global tg, channel_id, SITE_NAME, mongo_uri, _mongo_col
+    global tg, channel_id, SITE_NAME, mongo_uri, _mongo_col, _mongo_client
     from pyrogram import Client, filters
     from pyrogram.handlers import MessageHandler
 
@@ -316,13 +412,22 @@ async def start_telegram(cfg: dict, background: bool = True):
         in_memory=True,
     )
     await client.start()
-    me = await client.get_me()
-    print(f"[steam-hub] Telegram session connected as {me.first_name} (id {me.id})", flush=True)
+    try:
+        me = await client.get_me()
+        print(f"[steam-hub] Telegram session connected as {me.first_name} (id {me.id})", flush=True)
+        await resolve_channel(client)
+    except Exception:
+        try:
+            await client.stop()
+        except Exception:
+            pass
+        raise
     if cfg.get("site_name"):
         SITE_NAME = cfg["site_name"]
-    if cfg.get("mongodb_uri"):
+    if cfg.get("mongodb_uri") and cfg["mongodb_uri"] != mongo_uri:
         mongo_uri = cfg["mongodb_uri"]
         _mongo_col = None
+        _mongo_client = None
     load_index_cache()
 
     async def on_new_video(_client, message):
@@ -424,6 +529,7 @@ async def status():
         "last_sync": state["last_sync"],
         "scan_complete": state["scan_complete"],
         "db_cache": state["db_cache"],
+        "channel_title": state["channel_title"],
     }
 
 
@@ -587,10 +693,10 @@ Ye page sirf tum khud bharo, kisi ko link ke saath session mat bhejo.</div>
 <label>API_HASH</label><input id="api_hash" placeholder="api_hash yahan paste karo">
 <label>SESSION_STRING</label><input id="session_string" placeholder="session string yahan paste karo">
 <label>CHANNEL_ID</label><input id="channel_id" placeholder="-1001234567890">
-<label>MongoDB URI (optional — video list database me save hogi, site fast khulegi)</label>
+<label>MongoDB URI (setup + video list database me save hogi, rehost par nahi udegi)</label>
 <input id="mongodb_uri" placeholder="mongodb+srv://... (optional)">
 <label>Website ka naam</label><input id="site_name" value="Steam Hub">
-<label>Setup key (agar hosting me SETUP_KEY set kiya hai)</label><input id="setup_key" placeholder="optional">
+<label>Apna setup PIN banao (baad me /setup se change karne ke liye yahi lagega)</label><input id="setup_key" placeholder="koi 4+ akshar ka PIN, yaad rakhna">
 <button id="go">Save karke connect karo</button>
 <div id="msg"></div></div>
 <script>
@@ -604,8 +710,9 @@ document.getElementById('go').onclick = async () => {
     const r = await fetch('api/setup', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
     const d = await r.json();
-    if (r.ok) { msg.textContent = '✅ Ho gaya! Channel scan shuru ho gaya hai. Ab home page kholo.';
-      setTimeout(() => location.href = './', 1800); }
+    if (r.ok) { msg.textContent = '✅ Ho gaya! Channel "' + (d.channel_title || '?') +
+        '" connect ho gaya, abhi ' + (d.videos || 0) + ' videos mili. Home page khul raha hai...';
+      setTimeout(() => location.href = './', 2500); }
     else msg.textContent = '❌ ' + (d.detail || 'Kuch galat hua, values check karo.');
   } catch (e) { msg.textContent = '❌ Server se connect nahi hua: ' + e.message; }
 };
@@ -622,11 +729,21 @@ async def setup_submit(request: Request):
     if DEMO_MODE:
         raise HTTPException(status_code=400, detail="Demo mode me setup band hai")
     body = await request.json()
-    if SETUP_KEY and body.get("setup_key", "") != SETUP_KEY:
-        raise HTTPException(status_code=403, detail="Setup key galat hai")
-    if tg is not None and not SETUP_KEY:
-        raise HTTPException(status_code=403,
-                            detail="Setup pehle se ho chuka hai. Badalna hai to hosting env me SETUP_KEY set karo.")
+    supplied_key = str(body.get("setup_key", "")).strip()
+    existing = load_saved_config()
+    if existing:
+        # Setup pehle se saved hai: change sirf sahi PIN se hoga.
+        ok = (SETUP_KEY and supplied_key == SETUP_KEY) or \
+            (stored_setup_key_hash() and
+             _setup_key_hash(supplied_key) == stored_setup_key_hash())
+        if not ok:
+            raise HTTPException(status_code=403,
+                                detail="Setup pehle se saved hai. Change karne ke liye "
+                                       "wahi setup PIN dalo jo pehli baar banaya tha.")
+    elif not SETUP_KEY and len(supplied_key) < 4:
+        raise HTTPException(status_code=400,
+                            detail="Pehli baar setup me apna ek PIN banao (4+ akshar), "
+                                   "baad me change karne ke liye wahi lagega.")
     cfg = {k: str(body.get(k, "")).strip()
            for k in ("api_id", "api_hash", "session_string", "channel_id",
                      "mongodb_uri", "site_name")}
@@ -635,16 +752,30 @@ async def setup_submit(request: Request):
         raise HTTPException(status_code=400, detail="Ye fill karna baki hai: " + ", ".join(missing))
     if not cfg["api_id"].isdigit():
         raise HTTPException(status_code=400, detail="API_ID sirf number hona chahiye")
+    if existing and existing.get("channel_id") != cfg["channel_id"]:
+        videos.clear()
+        thumb_cache.clear()
+        state["scan_complete"] = False
+        state["oldest_id"] = 0
+        state["channel_title"] = ""
+    if tg is not None:
+        try:
+            await tg.stop()
+        except Exception:
+            pass
     try:
         await start_telegram(cfg, background=not SERVERLESS)
     except Exception as exc:
         raise HTTPException(status_code=400,
-                            detail=f"Telegram connect nahi hua ({type(exc).__name__}). "
-                                   "API_ID/API_HASH/session check karo.")
-    save_config(cfg)
+                            detail=f"Telegram connect nahi hua ({type(exc).__name__}): "
+                                   f"{str(exc)[:300]} "
+                                   "API_ID/API_HASH/session/CHANNEL_ID check karo.")
+    save_config(cfg, setup_key=supplied_key)
     if SERVERLESS:
         await scan_batch(batch=300)
-    return {"ok": True, "message": "Connected. Channel scan shuru ho gaya hai."}
+    return {"ok": True, "message": "Connected. Channel scan shuru ho gaya hai.",
+            "channel_title": state["channel_title"], "videos": len(videos),
+            "error": state["error"]}
 
 
 # Serve the frontend from the backend too, so a single AoiNetwork deploy

@@ -151,10 +151,27 @@
           document.getElementById("siteName").textContent = s.site_name;
           document.title = s.site_name;
         }
+        if (s.error && !s.videos) {
+          // Asli wajah yahi dikhao, warna khaali grid dekh kar lagega
+          // channel me video hi nahi hai.
+          statusEl.className = "status error";
+          statusEl.textContent = "Channel padh nahi pa raha: " + s.error +
+            " — CHANNEL_ID (-100 wala) aur session wale account ka channel member hona check karo.";
+          scanTimer = setTimeout(pollStatus, 8000);
+          return;
+        }
+        if (s.scan_complete && !s.videos && !s.demo) {
+          statusEl.className = "status error";
+          statusEl.textContent = "Channel" +
+            (s.channel_title ? ' "' + s.channel_title + '"' : "") +
+            " connect hai, lekin usme koi video nahi mili — CHANNEL_ID sahi channel ka hai, ye check karo.";
+          return;
+        }
         if (!s.scan_complete && !s.demo) {
           // Old videos abhi aa rahi hain: har poll scan ko aage badhata hai,
           // grid khud refresh hoti rahegi, page band mat karo.
-          statusEl.textContent = s.videos + " videos mil gayi, purani videos abhi aa rahi hain...";
+          statusEl.textContent = (s.channel_title ? '"' + s.channel_title + '" se ' : "") +
+            s.videos + " videos mil gayi, purani videos abhi aa rahi hain...";
           if (!state.q && state.offset <= PAGE) load(true);
           scanTimer = setTimeout(pollStatus, 6000);
         } else if (scanTimer) {

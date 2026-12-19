@@ -38,6 +38,12 @@ me entrypoint, `vercel.json` me 300s duration). Vercel par chalane ke liye:
 3. `/setup` page Vercel par sirf temporary test ke liye hai — server
    restart par values ud jayengi, permanent ke liye env vars hi use karo.
 
+**Setup rehost par bhi rahe (permanent):** hosting env me ek baar sirf
+`MONGODB_URI` daal do. Phir `/setup` me bhari values database me save
+hongi — kitni bhi baar rehost/redeploy ho, wahi values rahengi. Change
+karna ho to `/setup` kholo aur pehli baar banaya hua apna PIN daal kar
+nayi values save kar do.
+
 **Database cache (site fast karne ke liye):** `/setup` page par optional
 **MongoDB URI** bhi bhar sakte ho (ya hosting env me `MONGODB_URI`).
 Video list database me save ho jayegi — site turant khulegi, aur purani
