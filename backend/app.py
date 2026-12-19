@@ -120,14 +120,16 @@ def index_message(message) -> bool:
 def _mongo_db():
     global _mongo_client
     if _mongo_client is not None:
-        return _mongo_client.get_default_database()
+        return _mongo_client["steamhub"]
     if not mongo_uri:
         return None
     try:
         from pymongo import MongoClient
         _mongo_client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
         state["db_cache"] = True
-        return _mongo_client.get_default_database()
+        # Explicit db name: Atlas URIs often have no default database,
+        # and get_default_database() raises (500) for those.
+        return _mongo_client["steamhub"]
     except Exception as exc:
         print(f"[steam-hub] MongoDB connect failed: {exc}", flush=True)
         return None
@@ -690,13 +692,13 @@ repo/GitHub par nahi jayengi.</p>
 <div class="warn">Session string tumhare Telegram account ki chaabi hai.
 Ye page sirf tum khud bharo, kisi ko link ke saath session mat bhejo.</div>
 <label>API_ID</label><input id="api_id" inputmode="numeric" placeholder="12345678">
-<label>API_HASH</label><input id="api_hash" placeholder="api_hash yahan paste karo">
-<label>SESSION_STRING</label><input id="session_string" placeholder="session string yahan paste karo">
+<label>API_HASH</label><input type="password" id="api_hash" placeholder="api_hash yahan paste karo">
+<label>SESSION_STRING</label><input type="password" id="session_string" placeholder="session string yahan paste karo">
 <label>CHANNEL_ID</label><input id="channel_id" placeholder="-1001234567890">
 <label>MongoDB URI (setup + video list database me save hogi, rehost par nahi udegi)</label>
-<input id="mongodb_uri" placeholder="mongodb+srv://... (optional)">
+<input type="password" id="mongodb_uri" placeholder="mongodb+srv://... (optional)">
 <label>Website ka naam</label><input id="site_name" value="Steam Hub">
-<label>Apna setup PIN banao (baad me /setup se change karne ke liye yahi lagega)</label><input id="setup_key" placeholder="koi 4+ akshar ka PIN, yaad rakhna">
+<label>Apna setup PIN banao (baad me /setup se change karne ke liye yahi lagega)</label><input type="password" id="setup_key" placeholder="koi 4+ akshar ka PIN, yaad rakhna">
 <button id="go">Save karke connect karo</button>
 <div id="msg"></div></div>
 <script>
@@ -724,8 +726,24 @@ async def setup_page():
     return SETUP_HTML
 
 
+def _scrub(text: str) -> str:
+    text = re.sub(r"mongodb(\+srv)?://\S+", "mongodb://***", text)
+    text = re.sub(r"[A-Za-z0-9_\-]{60,}", "***", text)
+    return text[:300]
+
+
 @app.post("/api/setup")
 async def setup_submit(request: Request):
+    try:
+        return await _setup_submit(request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400,
+                            detail=f"Setup fail ({type(exc).__name__}): {_scrub(str(exc))}")
+
+
+async def _setup_submit(request: Request):
     if DEMO_MODE:
         raise HTTPException(status_code=400, detail="Demo mode me setup band hai")
     body = await request.json()

@@ -7,7 +7,7 @@ dependencies = [
     "fastapi>=0.115",
     "pyrogram>=2.0.106",
     "tgcrypto>=1.2.5",
-    "pymongo>=4.9",
+    "pymongo[srv]>=4.9",
 ]
 
 # Pura Vercel par chalane ke liye: Vercel ko backend ka entrypoint batao.
